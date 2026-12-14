@@ -1,0 +1,524 @@
+---
+title: "Exploring Cosmic-Ray Neutron Soil Moisture at Manitou Experimental Forest and Niwot Ridge"
+author: "Bruna Almeida"
+output: 
+  html_document:
+    theme: paper
+    code_folding: hide
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+# Introduction
+
+Cosmic-ray neutron sensing (CRNS) provides a non-invasive method for
+monitoring environmental water content over a relatively large spatial
+footprint in the order of hundred of meters. For my PhD research, I am
+working with CRNS observations from two field sites in Colorado:
+**Manitou Experimental Forest (MEF)** and **Niwot Ridge**. These sites
+have different environmental conditions and provide an opportunity to
+explore how neutron measurements and CRNS-derived soil moisture vary
+through time and between sites.
+
+For this final project, I used the tools introduced throughout ESS 523A
+to organize, clean, summarize, visualize, and analyze the existing CRNS
+datasets from both locations. Rather than rebuilding the complete CRNS
+processing workflow from the raw sensor files, I used processed
+spreadsheets that are currently being used as an initial working version
+of the datasets. These spreadsheets include neutron counts, atmospheric
+correction factors, and preliminary estimates of soil moisture.
+
+The purpose of this project is therefore exploratory rather than a final
+research analysis. The current soil-moisture estimates and calibration
+parameters are retained as provided in the processed datasets. Future
+research will return to the raw observations to reproduce and refine the
+complete CRNS processing and calibration workflow using independent
+field measurements.
+
+The analysis in this project focuses on:
+
+- preparing and harmonizing the MEF and Niwot datasets;
+
+- performing basic quality-control checks;
+
+- converting hourly observations into daily summaries;
+
+- exploring temporal and seasonal patterns in CRNS-derived soil
+  moisture;
+
+- comparing the two sites over a common observation period; and
+
+- examining relationships between moderated and bare neutron counts.
+
+| Site | Location characteristics | CRNS record used in this project |
+|:-----------------------|:-----------------------|:-----------------------|
+| Manitou Experimental Forest (MEF) | Lower-elevation, generally drier forest site | January 2024 - August 2026 |
+| Niwot Ridge | Higher-elevation, wetter alpine/subalpine site | August 2025 - August 2026 |
+
+Together, these steps provide and initial exploration of the CRNS
+records while also identifying patterns and questions that can be
+investigated in more detail as part of my PhD research.
+
+# R setup
+
+```{r}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.path = "figures/")
+```
+
+
+# Data preparation
+
+```{r} 
+library(tidyverse)
+library(readxl)
+```
+
+## Importing the data
+
+The two processed CRNS datasets were imported from Excel files. The
+first six rows contain site information and constants, so they were
+skipped and the analysis starts with the hourly processed observations.
+
+```{r}
+#Import database
+
+mef_raw <- read_excel("data/manitou_cosmic_ray_processed_soil_moisture_2024-2026.xlsx", skip = 6)
+
+niwot_raw <- read_excel("data/niwot_ridge_cosmic_ray_data_processing_soil_moisture.xlsx", skip = 6)
+```
+
+```{r}
+#Inspecting database
+
+names(mef_raw)
+names(niwot_raw)
+```
+
+```{r}
+nrow(mef_raw)
+nrow(niwot_raw)
+```
+
+```{r}
+range(mef_raw$`Date Time (UTC)`, na.rm = TRUE)
+range(niwot_raw$`Date Time(UTC)`, na.rm = TRUE)
+```
+
+## Selecting and organizing variables
+
+The two datasets use slightly different variable names and sensors. I
+selected the variables needed for this analysis and renamed them to
+create a common structure before combining both sites.
+
+```{r}
+#Selecting the variables
+
+mef <- mef_raw %>%
+  select('Date Time (UTC)',
+         'Local Time (MST)',
+         'P1_mb',
+         'T1_C',
+         'RH1',
+         'Vbat',
+         'N1Cts',
+         'N2Cts',
+         'CP',
+         'CWV',
+         'CI',
+         'N1cts corrected',
+         'Soil Moisture (g/g)',
+         'Soil Moisture (vol/vol)')
+
+niwot <- niwot_raw %>%
+ select('Date Time(UTC)',
+         'Local Time (MST)',
+         'P4_mb',
+         'T_CS215',
+         'RH_CS215',
+         'Vbat',
+         'N1Cts',
+         'N2Cts',
+         'CP',
+         'CWV',
+         'CI',
+         'N1cts corrected',
+         'Soil Moisture (g/g)',
+         'Soil Moisture (vol/vol)')
+```
+
+```{r}
+#Renaming the variables
+
+mef <- mef %>%
+  rename(datetime_utc = 'Date Time (UTC)',
+         datetime_local = 'Local Time (MST)',
+         pressure_mb = 'P1_mb',
+         temperature_c = 'T1_C',
+         relative_humidity = 'RH1',
+         battery_voltage = 'Vbat',
+         moderated_counts = 'N1Cts',
+         bare_counts = 'N2Cts',
+         pressure_correction = 'CP',
+         water_vapor_correction = 'CWV',
+         intensity_correction = 'CI',
+         corrected_counts = 'N1cts corrected',
+         soil_moisture_g = 'Soil Moisture (g/g)',
+         soil_moisture_v = 'Soil Moisture (vol/vol)')
+
+niwot <- niwot %>%
+  rename(datetime_utc = 'Date Time(UTC)',
+         datetime_local = 'Local Time (MST)',
+         pressure_mb = 'P4_mb',
+         temperature_c = 'T_CS215',
+         relative_humidity = 'RH_CS215',
+         battery_voltage = 'Vbat',
+         moderated_counts = 'N1Cts',
+         bare_counts = 'N2Cts',
+         pressure_correction = 'CP',
+         water_vapor_correction = 'CWV',
+         intensity_correction = 'CI',
+         corrected_counts = 'N1cts corrected',
+         soil_moisture_g = 'Soil Moisture (g/g)',
+         soil_moisture_v = 'Soil Moisture (vol/vol)')
+```
+
+```{r}
+#Function to add time variables
+
+add_time_variables <- function(data, time_variable) {
+  data %>%
+    mutate(date = as.Date({{time_variable}}),
+         year = as.numeric(format({{time_variable}}, "%Y")),
+         month_num = as.numeric(format({{time_variable}}, "%m")),
+         season = case_when (
+           month_num%in% c(12,1,2) ~ "Winter",
+           month_num%in% c(3,4,5) ~ "Spring",
+           month_num%in% c(6,7,8) ~ "Summer",
+           month_num%in% c(9,10,11) ~ "Fall"))
+}
+
+#Adding variables
+
+mef <- mef %>%
+  mutate(site = "Manitou Experimental Forest (MEF)") %>%
+  add_time_variables(datetime_local)
+
+niwot <- niwot %>%
+  mutate(site = "Niwot Ridge") %>%
+  add_time_variables(datetime_local)
+```
+
+```{r}
+#Combining the databases
+
+crns <- bind_rows(mef, niwot)
+```
+
+## Quality Control
+
+I applied a simple quality-control check to flag very low neutron
+counts, high intensity-correction values, and negative soil-moisture
+estimates. These thresholds are exploratory for this class project and
+will be refined in future research.
+
+```{r}
+#Checking Quality-Control (QC)
+
+crns <- crns %>%
+  mutate(flag_low_counts = moderated_counts < 1000,
+         flag_ci = intensity_correction > 1.1,
+         flag_soil_moisture = soil_moisture_v < 0,
+         qc_flag = flag_low_counts | flag_ci | flag_soil_moisture)
+```
+
+```{r}
+#Checking number of flags
+
+crns %>%
+  group_by(site) %>%
+  summarise(total_observations = n(),
+            flagged_observations = sum(qc_flag, na.rm =  TRUE))
+```
+
+```{r}
+#Cleaning flags
+
+crns_clean <- crns %>%
+  filter(!qc_flag)
+```
+
+```{r}
+#Checking cleaning
+
+crns_clean %>%
+  group_by(site) %>%
+  summarise(observations_after_qc = n())
+```
+
+## Daily summaries
+
+Because the original data are hourly, I calculated daily averages to
+make the temporal and seasonal patterns easier to interpret. Only days
+with at least 18 valid hourly observations were retained.
+
+```{r}
+#Creating daily summaries
+
+crns_daily <- crns_clean %>%
+  group_by(site, date) %>%
+  summarise(n_hours = n(),
+            moderated_counts = mean(moderated_counts, na.rm = TRUE),
+            bare_counts = mean(bare_counts, na.rm = TRUE),
+            corrected_counts = mean(corrected_counts, na.rm = TRUE),
+            soil_moisture_v = mean(soil_moisture_v, na.rm = TRUE),
+            soil_moisture_g = mean(soil_moisture_g, na.rm = TRUE),
+            pressure_mb = mean(pressure_mb, na.rm = TRUE),
+            temperature_c = mean(temperature_c, na.rm = TRUE),
+            relative_humidity = mean(relative_humidity, na.rm = TRUE),
+            .groups = "drop")
+```
+
+```{r}
+#Remove days with few valid hourly observations
+
+crns_daily <- crns_daily %>%
+  filter(n_hours >= 18)
+```
+
+```{r}
+#Add time variables to daily dataset
+
+crns_daily <- crns_daily %>%
+  add_time_variables(date)
+```
+
+```{r}
+#Check the daily dataset
+
+crns_daily %>%
+  group_by(site) %>%
+  summarise(days = n(),
+            start_date = min(date),
+            end_date = max(date),
+            mean_hours_per_day = mean (n_hours))
+```
+
+## Common comparison period
+
+Because MEF and Niwot have different record lengths, I selected a common
+period for direct comparison between the sites. Missing days were kept
+as missing and they were not interpolated.
+
+```{r}
+#Common period for comparison between sites
+
+crns_common <- crns_daily %>%
+  filter(date >= as.Date("2025-08-04"),
+         date <= as.Date("2026-07-31"))
+```
+
+```{r}
+#Checking common period
+
+crns_common %>%
+  group_by(site) %>%
+  summarise(days = n(),
+            start_date = min(date),
+            end_date = max(date))
+```
+
+```{r}
+#Adjusting for later plots order
+
+crns_common <- crns_common %>%
+  mutate(season = factor(season, levels = c("Winter", "Spring", "Summer", "Fall")))
+
+crns_daily <- crns_daily %>%
+  mutate(season = factor(season, levels = c("Winter", "Spring", "Summer", "Fall")))
+```
+
+# Results
+
+## Temporal Patterns
+
+Now that the Data Preparation is finished, let's explore the following
+question: **What does the CRNS soil-moisture record actually look
+like?**
+
+```{r}
+#Plot: full soil-moisture time series
+
+ggplot(crns_daily, aes(x = date, y = soil_moisture_v)) +
+  geom_line() +
+  facet_wrap(~site, scales = "free_x") +
+  labs(title = "CRNS-Derived Soil Moisture Through Time",
+       x = "Date",
+       y = "Volumetric Soil Moisture") +
+  theme_minimal()
+```
+
+The full record shows clear temporal variability at both sites. MEF
+generally presents lower CRNS-derived soil-moisture values, while Niwot
+shows higher values and a much stronger increase during winter and
+spring. Some Niwot values exceed 1.0 vol/vol, indicating that these
+preliminary estimates should not be interpreted strictly as soil
+moisture without further investigation.
+
+```{r}
+#Plot: comparative 2 sites common period
+
+ggplot(crns_common, aes(x = date, y = soil_moisture_v, color = site)) +
+  geom_line() +
+  labs(title = "CRNS-Derived Soil Moisture During the Common Observation Period",
+       x = "Date",
+       y = "Volumetric Soil Moisture",
+       color = "Site") +
+  theme_minimal()
+```
+
+To compare both sites over the same period, I restricted the analysis to
+their common observation period. The common-period comparison confirms
+the same general pattern I mentioned before.
+
+## Seasonal patterns
+
+```{r}
+#Plot: seasonal pattern
+
+ggplot(crns_common, aes(x = season, y = soil_moisture_v, fill = site)) +
+  geom_boxplot() +
+  labs(title = "Seasonal Soil Moisture by Site",
+       x = "Season",
+       y = "Volumetric Soil Moisture",
+       fill = "Site") +
+  theme_minimal()
+```
+
+The next question is: **Does CRNS-derived soil moisture differ among
+seasons?** The seasonal boxplots show clear difference between the
+sites. MEF generally has a lower CRNS-derived soil-moisture values and
+more moderate seasonal variation, while Niwot shows much higher values
+during winter and spring. Spring also shows the largest variability at
+Niwot, which may be related to changing snow conditions and snowmelt.
+
+I also analyzed each site separately.
+
+First, starting with MEF:
+
+```{r}
+mef_daily <- crns_common %>%
+  filter(site == "Manitou Experimental Forest (MEF)")
+```
+
+```{r}
+#Plot: MEF - Seasonal Soil Moisture
+
+ggplot(mef_daily, aes(x = season, y = soil_moisture_v)) +
+  geom_boxplot() +
+  labs(title = "Seasonal Soil Moisture at MEF",
+       x = "Season",
+       y = "Volumetric Soil Moisture") +
+  theme_minimal()
+```
+
+Secondly, Niwot:
+
+```{r}
+niwot_daily <- crns_common %>%
+  filter(site == "Niwot Ridge")
+```
+
+```{r}
+#Plot: Niwot- Seasonal Soil Moisture
+
+ggplot(niwot_daily, aes(x = season, y = soil_moisture_v)) +
+  geom_boxplot() +
+  labs(title = "Seasonal Soil Moisture at Niwot",
+       x = "Season",
+       y = "Volumetric Soil Moisture") +
+  theme_minimal()
+```
+
+Analyzing the graphs we can conclude that there is evidence of seasonal
+structure in the CRNS-derived soil-moisture record.
+
+## Moderated and bare neutron counts
+
+The next question is: **How strongly are moderated and bare neutron
+counts related at each site?** Because the two detectors measure
+different portions of the neutron signal, I used simple linear
+regression to evaluate how closely they vary together.
+
+```{r, message = FALSE, warning = FALSE}
+#Plot:
+
+ggplot(crns_common, aes(x = moderated_counts, y = bare_counts, color = site)) +
+  geom_point(alpha = 0.4) +
+  geom_smooth(method = "lm", se = FALSE) +
+  facet_wrap(~site, scales = "free") +
+  scale_x_continuous(breaks = seq(4000, 16000, by = 2000)) +
+  labs(title = "Relationship Between Moderated and Bare Neutron Counts",
+       x = "Moderated Neutron Counts (N1)",
+       y = "Bare Neutron Counts (N2)") +
+  theme_minimal()
+```
+
+```{r}
+mef_model <- lm(
+   bare_counts ~ moderated_counts,
+   data = crns_common %>%
+     filter(site == "Manitou Experimental Forest (MEF)")
+)
+summary(mef_model)
+```
+
+At MEF, moderated and bare neutron counts show a strong positive
+relationship. The model has an R² of 0.72, meaning that about 72% of the
+variation in bare neutron counts is associated with variation in
+moderated counts. The relationship is statistically significant
+(p<0.001).
+
+```{r}
+niwot_model <- lm(
+   bare_counts ~ moderated_counts,
+   data = crns_common %>%
+     filter(site == "Niwot Ridge")
+)
+summary(niwot_model)
+```
+
+At Niwot, the relationship is even stronger, with an R² of 0.83. This
+indicates that moderated and bare neutron counts vary together more
+consistently at Niwot than MEF. The relationship is also statistically
+significant (p<0.001).
+
+The main regression results are summarized bellow.
+
+| Site  | Slope | R²   | p-value    |
+|-------|-------|------|------------|
+| MEF   | 0.465 | 0.72 | < 2.2e-16 |
+| Niwot | 0.662 | 0.83 | < 2.2e-16 |
+
+# Conclusion
+
+This project provided an initial exploration of CRNS data from Manitou
+Experimental Forest (MEF) and Niwot Ridge using the R skills developed
+throughout the classes.
+
+The results show clear temporal and seasonal differences between the two
+sites. MEF generally had lower and more moderated CRNS-derived
+soil-moisture values, while Niwot showed higher values and much stronger
+winter and spring variability. The unusually high values at Niwot
+indicate that the current processed soil-moisture estimates should be
+interpreted carefully and may reflect effects from snow and/or the
+current calibration.
+
+Moderated and bare neutron counts were strongly positively related at
+both sites, with a stronger relationship at Niwot Ridge.
+
+Overall, this project helped organize the existing datasets, identify
+important patterns, and highlight questions that should be investigated
+in more detail. Future research will return to the raw CRNS observations
+to refine the processing and calibration and evaluate the influence of
+snow, vegetation, and environmental factors.
